@@ -38,7 +38,7 @@
   },
   "devDependencies": {
     "@hapi/code": "^8.0.1",
-    "@hapi/lab": "^22.0.4",
+    "@hapi/lab": "^26.0.1",
     "@seneca/cache": "^4.2.1",
     "@seneca/memcached-cache": "^2.1.3",
     "@seneca/redis-cache": "^2.0.2",
