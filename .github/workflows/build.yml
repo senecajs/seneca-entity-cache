@@ -1,0 +1,77 @@
+# The senecajs build template 1.0.0, services variant: the tests need a redis
+# and a memcached server, and GitHub runs service containers on Linux only.
+# release.yml requires a green run of this workflow (.github/release.json).
+
+name: build
+
+on:
+  push:
+    branches: [main, master, develop, '*.x']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: node ${{ matrix.node-version }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: [24.x, 26.x]
+
+    services:
+      redis:
+        image: redis:8.10-alpine
+        ports:
+          - 16381:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+      memcached:
+        image: memcached:1.6-alpine
+        ports:
+          - 11311:11211
+        options: >-
+          --health-cmd "echo version | nc -w 1 127.0.0.1 11211 | grep -q VERSION"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+
+    env:
+      SENECA_TEST_REDIS_HOST: 127.0.0.1
+      SENECA_TEST_REDIS_PORT: 16381
+      SENECA_TEST_MEMCACHED_HOST: 127.0.0.1
+      SENECA_TEST_MEMCACHED_PORT: 11311
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Use Node.js ${{ matrix.node-version }}
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ matrix.node-version }}
+          package-manager-cache: false
+
+      - name: Install dependencies
+        run: |
+          if [ -f package-lock.json ] || [ -f npm-shrinkwrap.json ]; then
+            npm ci --no-audit --no-fund
+          else
+            npm install --no-package-lock --no-audit --no-fund
+          fi
+
+      - run: npm run build --if-present
+      - run: npm test

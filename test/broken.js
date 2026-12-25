@@ -1,18 +1,22 @@
-var SenecaCache = require('@seneca/' +
-  (process.env.SENECA_CACHE_PLUGIN || 'memcached-cache'))
+/* Copyright © 2012-2026 Richard Rodger and other contributors, MIT License. */
+'use strict'
 
-//console.log(SenecaCache)
+// A cache plugin with messages that can be made to fail, by means of the
+// exported control object: `control.set = true` fails all set messages,
+// `control.set = 2` lets one more set message pass.
 
-module.exports = function (options) {
+var SenecaCache = require(
+  '@seneca/' + (process.env.SENECA_CACHE_PLUGIN || 'memcached-cache'),
+)
+
+module.exports = function broken(options) {
   var seneca = this
   var control = { broken: true }
 
   var orig = seneca.add
 
   seneca.add = function (criteria, fn) {
-    orig.call(seneca, criteria, function (args, callback, meta) {
-      //console.log('BROKEN', control, criteria)
-
+    return orig.call(seneca, criteria, function (args, callback, meta) {
       if (criteria.role && criteria.role === 'cache' && control[criteria.cmd]) {
         if (control[criteria.cmd] === true) {
           return callback(new Error('Invalid implementation'))
@@ -26,7 +30,7 @@ module.exports = function (options) {
         }
       }
 
-      return fn(args, callback, meta)
+      return fn.call(this, args, callback, meta)
     })
   }
 
@@ -40,3 +44,6 @@ module.exports = function (options) {
 
   return result
 }
+
+module.exports.defaults = SenecaCache.defaults
+module.exports.errors = SenecaCache.errors

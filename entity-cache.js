@@ -1,16 +1,20 @@
-/* Copyright © 2012-2020 Richard Rodger and other contributors, MIT License. */
+/* Copyright © 2012-2026 Richard Rodger and other contributors, MIT License. */
 'use strict'
 
-var LRUCache = require('lru-cache')
+const { LRUCache } = require('lru-cache')
 
 module.exports = entity_cache
-module.exports.defaults = {
+module.exports.defaults = ({ valid }) => ({
   prefix: 'SE',
   maxhot: 1111,
   maxage: 22222,
   expires: 3600, // 1 Hour
   hot: true, // hot cache active
-}
+
+  // Entities to cache, as canon strings or objects; all entities if absent.
+  // NOTE: an empty array caches no entities, so it cannot be the default.
+  entities: valid.Skip([]),
+})
 
 function entity_cache(options) {
   var seneca = this
@@ -23,7 +27,7 @@ function entity_cache(options) {
     options.hot &&
     new LRUCache({
       max: options.maxhot,
-      maxAge: options.maxage, // always expire ents - weak eventual consistency
+      ttl: options.maxage, // always expire ents - weak eventual consistency
     })
 
   // Statistics
@@ -79,9 +83,7 @@ function entity_cache(options) {
     seneca.act(
       { role: 'cache', cmd: 'set' },
       { key: key, val: ent.data$(), expires: options.expires },
-      function (err, result) {
-        var key = result && result.value
-
+      function (err) {
         if (err) {
           ++stats.cache_errs
           return reply(err)
@@ -92,8 +94,8 @@ function entity_cache(options) {
         ent.cache$ = ent.cache$ || {}
         ent.cache$.k = key
 
-        return reply(key)
-      }
+        return reply()
+      },
     )
   }
 
@@ -112,40 +114,41 @@ function entity_cache(options) {
 
       var vkey = intern.make_version_key(ent, ent.id, options.prefix)
 
-      self.act({ role: 'cache', cmd: 'incr' }, { key: vkey, val: 1 }, function (
-        err,
-        result
-      ) {
-        var version = result && result.value
+      self.act(
+        { role: 'cache', cmd: 'incr' },
+        { key: vkey, val: 1 },
+        function (err, result) {
+          var version = result && result.value
 
-        if (err) {
-          ++stats.cache_errs
-          return reply(err)
-        }
+          if (err) {
+            ++stats.cache_errs
+            return reply(err)
+          }
 
-        if (version === false) {
-          // New item
+          if (version === false) {
+            // New item
 
-          writeKey(self, vkey, function (err) {
-            if (err) {
-              return reply(err)
-            }
+            writeKey(self, vkey, function (err) {
+              if (err) {
+                return reply(err)
+              }
 
-            writeData(self, ent, 1, function (err) {
-              reply(err || ent)
+              writeData(self, ent, 1, function (err) {
+                reply(err || ent)
+              })
             })
+
+            return
+          }
+
+          // Updated item
+
+          ++stats.vinc
+          writeData(self, ent, version, function (err) {
+            reply(err || ent)
           })
-
-          return
-        }
-
-        // Updated item
-
-        ++stats.vinc
-        writeData(self, ent, version, function (err) {
-          reply(err || ent)
-        })
-      })
+        },
+      )
     })
   }
 
@@ -168,108 +171,114 @@ function entity_cache(options) {
 
     var vkey = intern.make_version_key(qent, id, options.prefix)
 
-    this.act({ role: 'cache', cmd: 'get' }, { key: vkey }, function (
-      err,
-      result
-    ) {
-      var version = result && result.value
-
-      if (err) {
-        ++stats.cache_errs
-        return reply(err)
-      }
-
-      ++stats.get
-
-      // Version not found
-
-      if (null == version || version === -1) {
-        // Item dropped from cache
-
-        ++stats.vmiss
-        self.log.debug('miss', 'version', vkey)
-        self.log.debug('miss', qent, id, 0)
-
-        // Pass to lower priority handler
-
-        return load_prior.call(self, msg, function (err, ent) {
-          if (err || !ent) {
-            // Error or not found
-            return reply(err)
-          }
-
-          ent.cache$ = { v: vkey }
-
-          writeKey(self, vkey, function (err) {
-            if (err) {
-              return reply(err)
-            }
-
-            return writeData(self, ent, 1, function (err) {
-              return reply(err || ent)
-            })
-          })
-        })
-      }
-
-      // Version found
-
-      ++stats.vhit
-      var key = intern.make_data_key(qent, id, version, options.prefix)
-      var record = hotcache && hotcache.get(key)
-      if (record) {
-        // Entry found (hotcache)
-
-        self.log.debug('hit', 'hot', key)
-        ++stats.hot_hit
-        var ent = qent.make$(record)
-        ent.cache$ = { k: key, v: vkey }
-        return reply(ent)
-      }
-
-      // Entry not found (evicted from hotcache)
-
-      self.log.debug('miss', 'hot', key)
-      ++stats.hot_miss
-
-      self.act({ role: 'cache', cmd: 'get' }, { key: key }, function (
-        err,
-        result
-      ) {
-        var ent_data = result && result.value
+    this.act(
+      { role: 'cache', cmd: 'get' },
+      { key: vkey },
+      function (err, result) {
+        var version = result && result.value
 
         if (err) {
           ++stats.cache_errs
           return reply(err)
         }
 
-        // Entry found (upstream)
+        ++stats.get
 
-        if (ent_data) {
-          ++stats.net_hit
-          hotcache && hotcache.set(key, ent_data)
-          self.log.debug('hit', 'net', key)
-          var ent = qent.make$(ent_data)
+        // Version not found
+
+        if (null == version || version === -1) {
+          // Item dropped from cache
+
+          ++stats.vmiss
+          self.log.debug('miss', 'version', vkey)
+          self.log.debug('miss', qent, id, 0)
+
+          // Pass to lower priority handler
+
+          return load_prior.call(self, msg, function (err, ent) {
+            if (err || !ent) {
+              // Error or not found
+              return reply(err)
+            }
+
+            ent.cache$ = { v: vkey }
+
+            writeKey(self, vkey, function (err) {
+              if (err) {
+                return reply(err)
+              }
+
+              return writeData(self, ent, 1, function (err) {
+                return reply(err || ent)
+              })
+            })
+          })
+        }
+
+        // Version found
+
+        ++stats.vhit
+        var key = intern.make_data_key(qent, id, version, options.prefix)
+        var record = hotcache && hotcache.get(key)
+        if (record) {
+          // Entry found (hotcache)
+
+          self.log.debug('hit', 'hot', key)
+          ++stats.hot_hit
+          var ent = qent.make$(record)
           ent.cache$ = { k: key, v: vkey }
           return reply(ent)
         }
 
-        // Not found (upstream)
+        // Entry not found (evicted from hotcache)
 
-        ++stats.net_miss
-        self.log.debug('miss', 'net', key)
-        return load_prior.call(self, msg, function (err, ent) {
-          if (err || !ent) {
-            // Error or not found
-            return reply(err)
-          }
-          return writeData(self, ent, version, function (err) {
-            ent.cache$.v = vkey
-            return reply(err || ent)
-          })
-        })
-      })
-    })
+        self.log.debug('miss', 'hot', key)
+        ++stats.hot_miss
+
+        self.act(
+          { role: 'cache', cmd: 'get' },
+          { key: key },
+          function (err, result) {
+            var ent_data = result && result.value
+
+            if (err) {
+              ++stats.cache_errs
+              return reply(err)
+            }
+
+            // Entry found (upstream)
+
+            if (ent_data) {
+              ++stats.net_hit
+              hotcache && hotcache.set(key, ent_data)
+              self.log.debug('hit', 'net', key)
+              var ent = qent.make$(ent_data)
+              ent.cache$ = { k: key, v: vkey }
+              return reply(ent)
+            }
+
+            // Not found (upstream)
+
+            ++stats.net_miss
+            self.log.debug('miss', 'net', key)
+            return load_prior.call(self, msg, function (err, ent) {
+              if (err || !ent) {
+                // Error or not found
+                return reply(err)
+              }
+              return writeData(self, ent, version, function (err) {
+                if (err) {
+                  return reply(err)
+                }
+
+                ent.cache$.v = vkey
+                return reply(ent)
+              })
+            })
+          },
+        )
+      },
+    )
   }
 
   // Cache remove
@@ -297,7 +306,7 @@ function entity_cache(options) {
           ++stats.drop
           self.log.debug('drop', vkey)
           return reply(remove_ent)
-        }
+        },
       )
     })
   }
@@ -316,12 +325,21 @@ function entity_cache(options) {
 
   // Register cache interface
 
-  var registerHandlers = function (msg, flags) {
+  var registerHandlers = function (canon, flags) {
     if (flags.exact) {
-      seneca.add({ ...msg, role: 'entity', cmd: 'save' }, save_action)
-      seneca.add({ ...msg, role: 'entity', cmd: 'load' }, load_action)
-      // seneca.add({...msg, role: 'entity', cmd: 'list' }, list)
-      seneca.add({ ...msg, role: 'entity', cmd: 'remove' }, remove_action)
+      // A part of the canon that is not given matches any value, and Seneca
+      // does not accept undefined or null in a pattern.
+      var msg = {}
+      Object.keys(canon).forEach(function (part) {
+        if (null != canon[part]) {
+          msg[part] = canon[part]
+        }
+      })
+
+      seneca.add({ ...msg, sys: 'entity', cmd: 'save' }, save_action)
+      seneca.add({ ...msg, sys: 'entity', cmd: 'load' }, load_action)
+      // seneca.add({...msg, sys: 'entity', cmd: 'list' }, list)
+      seneca.add({ ...msg, sys: 'entity', cmd: 'remove' }, remove_action)
       return
     }
 
@@ -333,10 +351,10 @@ function entity_cache(options) {
     }
 
     var core_patterns = [
-      { role: 'entity', cmd: 'save' },
-      { role: 'entity', cmd: 'load' },
-      //{ role: 'entity', cmd: 'list' },
-      { role: 'entity', cmd: 'remove' },
+      { sys: 'entity', cmd: 'save' },
+      { sys: 'entity', cmd: 'load' },
+      //{ sys: 'entity', cmd: 'list' },
+      { sys: 'entity', cmd: 'remove' },
     ]
 
     core_patterns.forEach(function (core_pat) {
@@ -351,7 +369,7 @@ function entity_cache(options) {
     options.entities.forEach(function (entspec) {
       registerHandlers(
         'string' === typeof entspec ? seneca.util.parsecanon(entspec) : entspec,
-        { exact: true }
+        { exact: true },
       )
     })
   } else {
@@ -362,18 +380,18 @@ function entity_cache(options) {
 
   function get_stats(msg, reply) {
     var result = { ...stats }
-    result.hotsize = hotcache ? hotcache.length : -1
+    result.hotsize = hotcache ? hotcache.size : -1
     result.end = Date.now()
     this.log.debug('stats', result)
     return reply(result)
   }
 
   function list_hot_keys(msg, reply) {
-    reply({ keys: hotcache ? hotcache.keys() : [] })
+    reply({ keys: hotcache ? [...hotcache.keys()] : [] })
   }
 
   function clear_hot_keys(msg, reply) {
-    hotcache && hotcache.reset()
+    hotcache && hotcache.clear()
     reply()
   }
 
