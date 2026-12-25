@@ -2,31 +2,60 @@
 
 [Seneca](http://senecajs.org) plugin providing simple id-based distributed entity caching.
 
+[![npm version](https://img.shields.io/npm/v/@seneca/entity-cache.svg)](https://npmjs.com/package/@seneca/entity-cache)
+[![build](https://github.com/senecajs/seneca-entity-cache/actions/workflows/build.yml/badge.svg)](https://github.com/senecajs/seneca-entity-cache/actions/workflows/build.yml)
+[![Maintainability](https://api.codeclimate.com/v1/badges/fcf0b82a1fc420fe7c33/maintainability)](https://codeclimate.com/github/senecajs/seneca-entity-cache/maintainability)
+[![DeepScan grade](https://deepscan.io/api/teams/5016/projects/12818/branches/203965/badge/grade.svg)](https://deepscan.io/dashboard#view=project&tid=5016&pid=12818&bid=203965)
+
 | ![Voxgig](https://www.voxgig.com/res/img/vgt01r.png) | This open source module is sponsored and supported by [Voxgig](https://www.voxgig.com). |
 |---|---|
 
 ## Install
 
+Version 2 requires Seneca 4 and `@seneca/entity` 29 (Node.js 24 or later).
+Seneca 3 users stay on `@seneca/entity-cache@1`.
+
 ```sh
-npm install seneca
-npm install seneca-memcached-cache
-npm install @seneca/entity-cache
+npm install seneca@^4 @seneca/entity @seneca/entity-cache
 ```
 
-You'll need the <a href="https://github.com/darsee/seneca-memcached-cache">seneca-memcached-cache</a> plugin as a dependency.
+You also need a plugin that provides the Seneca cache messages (`role:cache`).
+Install one of:
 
-You'll also need [memcached](http://memcached.org/)
-
-Or... you can use <a href="http://redis.io">redis</a>: <a href="https://github.com/darsee/seneca-redis-cache">seneca-redis-cache</a>.
+* [@seneca/memcached-cache](https://github.com/senecajs/seneca-memcached-cache),
+  which needs a [memcached](http://memcached.org/) server
+* [@seneca/redis-cache](https://github.com/senecajs/seneca-redis-cache), which
+  needs a [redis](http://redis.io) server
+* [@seneca/cache](https://github.com/senecajs/seneca-cache), which keeps the
+  cache in the memory of one process
 
 ## Quick Example
 
-This module works by wrapping the data entity actions (<i>role:entity, cmd:save, ...</i> etc). You just need to register it:
+This module works by wrapping the data entity actions (<i>sys:entity, cmd:save, ...</i> etc). You just need to register it,
+after `@seneca/entity`, your entity stores and the cache plugin:
 
-```JavaScript
-var seneca = require('seneca')()
-seneca.use('memcached-cache')
-seneca.use('entity-cache')
+```js
+const Seneca = require('seneca')
+
+const seneca = Seneca()
+  .use('@seneca/entity')
+  .use('@seneca/cache') // or @seneca/memcached-cache, or @seneca/redis-cache
+  .use('@seneca/entity-cache')
+
+async function run() {
+  await seneca.ready()
+
+  const item = await seneca.entity('item').data$({ price: 1 }).save$()
+  const found = await seneca.entity('item').load$(item.id) // from the cache
+  console.log(found.price) // 1
+
+  const stats = await seneca.post('plugin:entity-cache,get:stats')
+  console.log(stats.set, stats.hot_hit) // 1 1
+
+  await seneca.close()
+}
+
+run()
 ```
 
 Then just use data entities as normal. Except things will be a lot faster.
@@ -56,18 +85,21 @@ If you are having difficulty, open an issue on the GitHub repo.
 
 ## API
 
+<!--START:options-->
+
 * `prefix` : string <i><small>"SE"</small></i>
 * `maxhot` : number <i><small>1111</small></i>
 * `maxage` : number <i><small>22222</small></i>
 * `expires` : number <i><small>3600</small></i>
 * `hot` : boolean <i><small>true</small></i>
+* `entities` : array <i><small>not set</small></i>
 
 
 Set plugin options when loading with:
 ```js
 
 
-seneca.use('entity-cache', { name: value, ... })
+seneca.use('@seneca/entity-cache', { name: value, ... })
 
 
 ```
@@ -124,19 +156,24 @@ No description provided.
 
 Here's how to set the options (the values shown are the defaults):
 
-```JavaScript
-seneca.use('entity-cache',{
-  prefix:  '@seneca/entity-cache',
-  maxhot:  1111,
-  expires: 3600
+```js
+seneca.use('@seneca/entity-cache', {
+  prefix: 'SE',
+  maxhot: 1111,
+  maxage: 22222,
+  expires: 3600,
+  hot: true,
 })
 ```
 
 Where:
 
    * _prefix_: prefix string to namespace your cache (useful if your cache is used by other things)
-   * _maxhot_: the maximum number of hot items to store in the running node process memory
-   * _expires_: how long to store items (in seconds)
+   * _maxhot_: the maximum number of hot items to store in the running node process memory (a whole number)
+   * _maxage_: how long to keep a hot item (in whole milliseconds)
+   * _expires_: how long to store items (in seconds). This is sent to the cache plugin, and only `@seneca/memcached-cache` uses it: `@seneca/redis-cache` has its own `expire` option, and `@seneca/cache` does not expire items by this value
+   * _hot_: set to `false` to turn off the hot cache
+   * _entities_: the entities to cache, each a canon string (`'-/shop/-'`) or an object (`{ base: 'shop' }`). All entities are cached if this is not set, and none if it is an empty array
 
 ## Contributing
 
@@ -144,54 +181,20 @@ The [Senecajs org](https://github.com/senecajs/) encourages open participation. 
 
 ### Running tests
 
-The unit tests require a running memcached and redis.
-
-
-
-<!--START:options-->
+The tests run three times, against memcached, the in-memory cache and redis.
+They use the Node.js test runner, and Docker for the two servers:
 
 ```bash
-cd test
-mocha *.test.js --seneca.log.print
+npm install
+npm run services:up
+npm test
+npm run services:down
 ```
 
-Also
-
-```bash
-cd test
-memcached -vv
-mongod --dbpath=db
-node n1.js --seneca.log=type:plugin
-node n2.js --seneca.log=type:plugin
-```
-
-
-[BadgeCoveralls]: https://coveralls.io/repos/senecajs/seneca-entity-cache/badge.svg?branch=master&service=github
-[BadgeNpm]: https://badge.fury.io/js/%40seneca%2Fentity-cache.svg
-[BadgeTravis]: https://travis-ci.org/senecajs/seneca-entity-cache.svg?branch=master
-[Coveralls]: https://coveralls.io/github/senecajs/seneca-entity-cache?branch=master
-[Npm]: https://www.npmjs.com/package/seneca-entity-cache
-[Travis]: https://travis-ci.org/senecajs/seneca-entity-cache?branch=master
-[gitter-badge]: https://badges.gitter.im/Join%20Chat.svg
-[gitter-url]: https://gitter.im/senecajs/seneca
+To use other servers, set `SENECA_TEST_MEMCACHED_HOST`,
+`SENECA_TEST_MEMCACHED_PORT` (11311), `SENECA_TEST_REDIS_HOST` and
+`SENECA_TEST_REDIS_PORT` (16381).
 
 ## Background
 
 This plugin provides id-based distributed entity caching for the Seneca framework.
-
-[Seneca](http://senecajs.org) plugin providing simple id-based distributed entity caching.
-[![Npm][BadgeNpm]][Npm]
-[![Travis][BadgeTravis]][Travis]
-[![Coveralls][BadgeCoveralls]][Coveralls]
-[![Maintainability](https://api.codeclimate.com/v1/badges/fcf0b82a1fc420fe7c33/maintainability)](https://codeclimate.com/github/senecajs/seneca-entity-cache/maintainability)
-[![DeepScan grade](https://deepscan.io/api/teams/5016/projects/12818/branches/203965/badge/grade.svg)](https://deepscan.io/dashboard#view=project&tid=5016&pid=12818&bid=203965)
-[![dependencies Status](https://david-dm.org/senecajs/seneca-entity-cache/status.svg)](https://david-dm.org/senecajs/seneca-entity-cache)
-[![Gitter][gitter-badge]][gitter-url]
-[BadgeCoveralls]: https://coveralls.io/repos/senecajs/seneca-entity-cache/badge.svg?branch=master&service=github
-[BadgeNpm]: https://badge.fury.io/js/%40seneca%2Fentity-cache.svg
-[BadgeTravis]: https://travis-ci.org/senecajs/seneca-entity-cache.svg?branch=master
-[Coveralls]: https://coveralls.io/github/senecajs/seneca-entity-cache?branch=master
-[Npm]: https://www.npmjs.com/package/seneca-entity-cache
-[Travis]: https://travis-ci.org/senecajs/seneca-entity-cache?branch=master
-[gitter-badge]: https://badges.gitter.im/Join%20Chat.svg
-[gitter-url]: https://gitter.im/senecajs/seneca
